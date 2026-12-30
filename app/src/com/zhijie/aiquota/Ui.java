@@ -200,6 +200,44 @@ final class Ui {
         }
     }
 
+
+    /** Edge-docked vertical slider bar: fill height = remaining percent. */
+    static final class SliderView extends View {
+        private int left = -1;
+        private boolean dockLeft = false;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+        SliderView(Context c) { super(c); setElevation(dp(c, 6)); }
+
+        void setLeft(int left, boolean dockLeft) {
+            this.left = left;
+            this.dockLeft = dockLeft;
+            invalidate();
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float w = getWidth(), h = getHeight();
+            float barW = dp(getContext(), 14);
+            float x = dockLeft ? 0 : w - barW;
+            boolean low = left >= 0 && left <= 15;
+            paint.setColor(low ? 0xF2162032 : 0xB3162032);
+            canvas.drawRoundRect(new RectF(x, 0, x + barW, h), barW / 2, barW / 2, paint);
+            float inset = dp(getContext(), 3);
+            float innerH = h - inset * 2;
+            paint.setColor(0x66334155);
+            canvas.drawRoundRect(new RectF(x + inset, inset, x + barW - inset, h - inset),
+                    barW / 2, barW / 2, paint);
+            if (left > 0) {
+                paint.setColor(colorForLeft(left));
+                float fillH = Math.max(barW - inset * 2, innerH * left / 100f);
+                canvas.drawRoundRect(new RectF(x + inset, h - inset - fillH,
+                        x + barW - inset, h - inset), barW / 2, barW / 2, paint);
+            }
+        }
+    }
+
     /** Horizontal battery bar. */
     static final class BarView extends View {
         private int left = 0;

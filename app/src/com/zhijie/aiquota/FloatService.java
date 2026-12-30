@@ -1,5 +1,6 @@
 package com.zhijie.aiquota;
 
+import android.animation.ValueAnimator;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -35,6 +36,11 @@ public class FloatService extends Service {
     private WindowManager wm;
     private Ui.RingView ball;
     private WindowManager.LayoutParams ballParams;
+    private Ui.SliderView slider;
+    private WindowManager.LayoutParams sliderParams;
+    private boolean docked = false;
+    private boolean dockLeft = false;
+    private ValueAnimator animator;
     private LinearLayout panel;
     private WindowManager.LayoutParams panelParams;
     private boolean panelShown = false;
@@ -49,6 +55,8 @@ public class FloatService extends Service {
             handler.postDelayed(this, 1000);
         }
     };
+
+    private final Runnable dockRunnable = () -> dockToEdge(null);
 
     private final Runnable autoRefresh = new Runnable() {
         @Override public void run() {
@@ -84,6 +92,11 @@ public class FloatService extends Service {
         handler.removeCallbacksAndMessages(null);
         executor.shutdownNow();
         hidePanel();
+        if (animator != null) animator.cancel();
+        if (slider != null) {
+            try { wm.removeView(slider); } catch (Exception ignored) {}
+            slider = null;
+        }
         if (ball != null) {
             try { wm.removeView(ball); } catch (Exception ignored) {}
             ball = null;
@@ -108,6 +121,124 @@ public class FloatService extends Service {
         ballParams.y = Ui.dp(this, 180);
         ball.setOnTouchListener(new DragListener());
         wm.addView(ball, ballParams);
+        scheduleDock();
+    }
+
+    // ---------- edge slider dock ----------
+    private void scheduleDock() {
+        handler.removeCallbacks(dockRunnable);
+        if (!panelShown && !docked) handler.postDelayed(dockRunnable, 4000);
+    }
+
+    private void cancelDock() {
+        handler.removeCallbacks(dockRunnable);
+    }
+
+    private void dockToEdge(Boolean forceLeft) {
+        if (panelShown || docked || ball == null) return;
+        cancelDock();
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int size = Ui.dp(this, 68);
+        dockLeft = forceLeft != null ? forceLeft : ballParams.x + size / 2 < screenW / 2;
+        int targetX = dockLeft ? -size + Ui.dp(this, 14) : screenW - Ui.dp(this, 14);
+        animateBallX(targetX, this::showSlider);
+    }
+
+    private void showSlider() {
+        if (ball == null) return;
+        int centerY = ballParams.y + Ui.dp(this, 34);
+        try { wm.removeView(ball); } catch (Exception ignored) {}
+        ball = null;
+        docked = true;
+        slider = new Ui.SliderView(this);
+        int w = Ui.dp(this, 28), h = Ui.dp(this, 96);
+        sliderParams = overlayParams(w, h);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        int screenH = getResources().getDisplayMetrics().heightPixels;
+        sliderParams.x = dockLeft ? 0 : screenW - w;
+        sliderParams.y = Math.max(Ui.dp(this, 24),
+                Math.min(centerY - h / 2, screenH - h - Ui.dp(this, 24)));
+        slider.setLeft(Store.bottleneckLeft(Store.snapshot(this)), dockLeft);
+        slider.setOnTouchListener(new SliderListener());
+        wm.addView(slider, sliderParams);
+    }
+
+    private void expandFromSlider() {
+        if (!docked || slider == null) return;
+        int centerY = sliderParams.y + Ui.dp(this, 48);
+        try { wm.removeView(slider); } catch (Exception ignored) {}
+        slider = null;
+        docked = false;
+        int size = Ui.dp(this, 68);
+        int screenW = getResources().getDisplayMetrics().widthPixels;
+        ball = new Ui.RingView(this);
+        ballParams = overlayParams(size, size);
+        ballParams.x = dockLeft ? -size + Ui.dp(this, 14) : screenW - Ui.dp(this, 14);
+        ballParams.y = Math.max(0, centerY - size / 2);
+        ball.setLeft(Store.bottleneckLeft(Store.snapshot(this)), "AI额度");
+        ball.setOnTouchListener(new DragListener());
+        wm.addView(ball, ballParams);
+        int targetX = dockLeft ? Ui.dp(this, 8) : screenW - size - Ui.dp(this, 8);
+        animateBallX(targetX, this::scheduleDock);
+    }
+
+    private void animateBallX(int targetX, Runnable done) {
+        if (animator != null) animator.cancel();
+        int startX = ballParams.x;
+        animator = ValueAnimator.ofInt(startX, targetX);
+        animator.setDuration(260);
+        animator.addUpdateListener(a -> {
+            if (ball == null) return;
+            ballParams.x = (Integer) a.getAnimatedValue();
+            try { wm.updateViewLayout(ball, ballParams); } catch (Exception ignored) {}
+        });
+        animator.addListener(new android.animation.AnimatorListenerAdapter() {
+            @Override public void onAnimationEnd(android.animation.Animator a) { done.run(); }
+        });
+        animator.start();
+    }
+
+    private final class SliderListener implements View.OnTouchListener {
+        private int startY;
+        private float touchX, touchY;
+        private long downAt;
+        private boolean moved;
+
+        @Override
+        public boolean onTouch(View v, MotionEvent e) {
+            switch (e.getAction()) {
+                case MotionEvent.ACTION_DOWN:
+                    startY = sliderParams.y;
+                    touchX = e.getRawX();
+                    touchY = e.getRawY();
+                    downAt = System.currentTimeMillis();
+                    moved = false;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    int dx = Math.round(e.getRawX() - touchX);
+                    int dy = Math.round(e.getRawY() - touchY);
+                    if (Math.abs(dx) > Ui.dp(FloatService.this, 6)
+                            || Math.abs(dy) > Ui.dp(FloatService.this, 6)) moved = true;
+                    if (!moved) return true;
+                    boolean pullIn = dockLeft ? dx > Ui.dp(FloatService.this, 24)
+                            : dx < -Ui.dp(FloatService.this, 24);
+                    if (pullIn) {
+                        expandFromSlider();
+                        return true;
+                    }
+                    int screenH = getResources().getDisplayMetrics().heightPixels;
+                    sliderParams.y = Math.max(Ui.dp(FloatService.this, 24),
+                            Math.min(startY + dy, screenH - Ui.dp(FloatService.this, 120)));
+                    try { wm.updateViewLayout(slider, sliderParams); } catch (Exception ignored) {}
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                    if (!moved && System.currentTimeMillis() - downAt < 400) expandFromSlider();
+                    return true;
+                default:
+                    return false;
+            }
+        }
     }
 
     private WindowManager.LayoutParams overlayParams(int w, int h) {
@@ -133,6 +264,7 @@ public class FloatService extends Service {
         public boolean onTouch(View v, MotionEvent e) {
             switch (e.getAction()) {
                 case MotionEvent.ACTION_DOWN:
+                    cancelDock();
                     startX = ballParams.x;
                     startY = ballParams.y;
                     touchX = e.getRawX();
@@ -153,11 +285,32 @@ public class FloatService extends Service {
                     }
                     return true;
                 }
-                case MotionEvent.ACTION_UP:
-                    if (!moved && System.currentTimeMillis() - downAt < 400) {
-                        if (panelShown) hidePanel(); else showPanel();
+                case MotionEvent.ACTION_UP: {
+                    long held = System.currentTimeMillis() - downAt;
+                    if (!moved && held < 400) {
+                        if (panelShown) { hidePanel(); scheduleDock(); } else showPanel();
+                        return true;
+                    }
+                    // 手动往左/右滑动收起：快速横甩，或拖到贴近边缘松手，
+                    // 立刻按滑动方向/所在边缘收成滑动杆，不等 3 秒。
+                    int dx = Math.round(e.getRawX() - touchX);
+                    int dy = Math.round(e.getRawY() - touchY);
+                    int screenW = getResources().getDisplayMetrics().widthPixels;
+                    int size = Ui.dp(FloatService.this, 68);
+                    boolean fling = held < 500
+                            && Math.abs(dx) > Ui.dp(FloatService.this, 70)
+                            && Math.abs(dx) > Math.abs(dy) * 1.5f;
+                    boolean atLeftEdge = ballParams.x <= Ui.dp(FloatService.this, 20);
+                    boolean atRightEdge = ballParams.x + size >= screenW - Ui.dp(FloatService.this, 20);
+                    if (!panelShown && fling) {
+                        dockToEdge(dx < 0);
+                    } else if (!panelShown && (atLeftEdge || atRightEdge)) {
+                        dockToEdge(atLeftEdge);
+                    } else {
+                        scheduleDock();
                     }
                     return true;
+                }
                 default:
                     return false;
             }
@@ -270,8 +423,9 @@ public class FloatService extends Service {
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(i);
             hidePanel();
+            scheduleDock();
         }));
-        btns.addView(smallButton("收起", false, v -> hidePanel()));
+        btns.addView(smallButton("收起", false, v -> { hidePanel(); scheduleDock(); }));
         btns.addView(smallButton("关闭", false, v -> stopSelf()));
         root.addView(btns);
         return root;
@@ -299,6 +453,7 @@ public class FloatService extends Service {
         JSONObject snap = Store.snapshot(this);
         int left = Store.bottleneckLeft(snap);
         if (ball != null) ball.setLeft(left, "AI额度");
+        if (slider != null) slider.setLeft(left, dockLeft);
         updateNotification(left);
         if (panelShown) {
             hidePanel();

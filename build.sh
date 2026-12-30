@@ -20,7 +20,7 @@ mkdir -p "$OUT/classes" "$OUT/gen"
 "$BT/aapt2" link -o "$OUT/app-unsigned.apk" -I "$ANDROID_JAR" \
   --manifest "$ROOT/app/AndroidManifest.xml" \
   --java "$OUT/gen" \
-  --min-sdk-version 26 --target-sdk-version 34 --version-code 4 --version-name 1.3 \
+  --min-sdk-version 26 --target-sdk-version 34 --version-code 7 --version-name 1.6 \
   "$OUT/res.zip"
 find "$ROOT/app/src" "$OUT/gen" -name '*.java' > "$OUT/sources.txt"
 javac -encoding UTF-8 -source 8 -target 8 -cp "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
